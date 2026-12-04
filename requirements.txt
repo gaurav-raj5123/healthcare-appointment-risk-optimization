@@ -27,5 +27,7 @@ nbformat>=5.9.0
 nbclient>=0.8.0
 ipykernel>=6.25.0
 
-# Presentation Generation
+# Presentation Generation & Testing
 python-pptx>=1.0.0
+Pillow>=10.0.0
+pytest>=8.0.0

@@ -12,7 +12,7 @@ import numpy as np
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 CLEAN_DATA_PATH = os.path.join(PROJECT_ROOT, 'data', 'processed', 'cleaned_patient_data.csv')
 
-def run_leakage_audit():
+def run_leakage_audit(output_json_path: str | None = None):
     print("=" * 75)
     print("AUDIT: POINT-IN-TIME LEAKAGE & PATIENT HISTORY INTEGRITY")
     print("=" * 75)
@@ -68,9 +68,11 @@ def run_leakage_audit():
     for idx, pid in enumerate(pids):
         indices_by_patient[pid].append(idx)
         
-    strictly_future_leak_count = 0
-    same_day_leak_count = 0
-    total_contaminated_count = 0
+    future_only_leak_count = 0
+    same_day_only_leak_count = 0
+    both_leak_count = 0
+    future_events_leaked = 0
+    same_day_events_leaked = 0
     leaked_examples = []
     
     for pid, idx_list in indices_by_patient.items():
@@ -88,15 +90,18 @@ def run_leakage_audit():
             same_day_mask = prec_appts == curr_sched
             past_mask = prec_appts < curr_sched
             
-            has_future = np.any(future_mask)
-            has_sameday = np.any(same_day_mask)
+            n_future = int(np.sum(future_mask))
+            n_sameday = int(np.sum(same_day_mask))
             
-            if has_future or has_sameday:
-                total_contaminated_count += 1
-                if has_future:
-                    strictly_future_leak_count += 1
-                if has_sameday:
-                    same_day_leak_count += 1
+            if n_future > 0 or n_sameday > 0:
+                future_events_leaked += n_future
+                same_day_events_leaked += n_sameday
+                if n_future > 0 and n_sameday == 0:
+                    future_only_leak_count += 1
+                elif n_sameday > 0 and n_future == 0:
+                    same_day_only_leak_count += 1
+                else:
+                    both_leak_count += 1
                     
                 if len(leaked_examples) < 5:
                     leaked_examples.append({
@@ -108,13 +113,17 @@ def run_leakage_audit():
                         "naive_prior_noshows": int(naive_p_noshows[curr_i]),
                         "leak_safe_prior_appointments": int(np.sum(past_mask)),
                         "leak_safe_prior_noshows": int(np.sum(prec_ns[past_mask])),
-                        "strictly_future_appointments_leaked": int(np.sum(future_mask)),
-                        "same_day_appointments_leaked": int(np.sum(same_day_mask))
+                        "strictly_future_appointments_leaked": n_future,
+                        "same_day_appointments_leaked": n_sameday
                     })
-                    
+
+    any_future_leak_count = future_only_leak_count + both_leak_count
+    any_same_day_leak_count = same_day_only_leak_count + both_leak_count
+    total_contaminated_count = future_only_leak_count + same_day_only_leak_count + both_leak_count
+
     print("\n--- Leakage Quantification Report ---")
-    print(f"Appointments where naive logic leaked strictly FUTURE appointment outcomes: {strictly_future_leak_count:,} ({strictly_future_leak_count/total_records*100:.2f}%)")
-    print(f"Appointments where naive logic leaked SAME-DAY unverified appointment outcomes: {same_day_leak_count:,} ({same_day_leak_count/total_records*100:.2f}%)")
+    print(f"Appointments where naive logic leaked strictly FUTURE appointment outcomes: {any_future_leak_count:,} ({any_future_leak_count/total_records*100:.2f}%)")
+    print(f"Appointments where naive logic leaked SAME-DAY unverified appointment outcomes: {any_same_day_leak_count:,} ({any_same_day_leak_count/total_records*100:.2f}%)")
     print(f"Total appointments with contaminated history features under naive logic:      {total_contaminated_count:,} ({total_contaminated_count/total_records*100:.2f}%)")
     
     print("\n--- Concrete Examples of Leaked Records ---")
@@ -126,18 +135,40 @@ def run_leakage_audit():
         print()
         
     audit_summary = {
-        "total_records": total_records,
-        "unique_patients": df['patient_id'].nunique(),
-        "multi_visit_patients": len(multi_pids),
-        "multi_visit_appointments": multi_appts,
-        "strictly_future_leaks": strictly_future_leak_count,
-        "same_day_leaks": same_day_leak_count,
-        "total_contaminated_records": total_contaminated_count,
-        "contamination_rate_pct": round(total_contaminated_count / total_records * 100, 2),
-        "examples": leaked_examples
+        "counting_units": {
+            "appointments": f"Distinct appointment rows evaluated in the dataset (N={total_records:,})",
+            "events": "Total individual historical visit outcomes incorrectly aggregated into prior history"
+        },
+        "total_appointments": int(total_records),
+        "unique_patients": int(df['patient_id'].nunique()),
+        "multi_visit_patients": int(len(multi_pids)),
+        "multi_visit_appointments": int(multi_appts),
+        "reconciled_appointment_counts": {
+            "future_only_leaked_appointments": int(future_only_leak_count),
+            "same_day_only_leaked_appointments": int(same_day_only_leak_count),
+            "both_future_and_sameday_leaked_appointments": int(both_leak_count),
+            "total_unique_contaminated_appointments": int(total_contaminated_count),
+            "total_unique_contaminated_pct": round(total_contaminated_count / total_records * 100, 2),
+            "any_future_leaked_appointments": int(any_future_leak_count),
+            "any_same_day_leaked_appointments": int(any_same_day_leak_count)
+        },
+        "event_level_counts": {
+            "future_events_leaked": int(future_events_leaked),
+            "same_day_events_leaked": int(same_day_events_leaked),
+            "total_historical_events_improperly_included": int(future_events_leaked + same_day_events_leaked)
+        },
+        "sample_leaked_records": leaked_examples
     }
     
-    out_json = os.path.join(PROJECT_ROOT, 'data', 'processed', 'leakage_audit_report.json')
+    out_json = output_json_path or os.path.join(PROJECT_ROOT, 'data', 'processed', 'leakage_audit_report.json')
+    if os.path.exists(out_json):
+        with open(out_json, 'r', encoding='utf-8') as f:
+            existing = json.load(f)
+        if existing == audit_summary:
+            print(f"Audit report matches existing file identically: {out_json}")
+            print(f"Audit completed in {time.time() - t0:.2f}s.")
+            return audit_summary
+
     with open(out_json, 'w', encoding='utf-8') as f:
         json.dump(audit_summary, f, indent=2)
     print(f"Saved audit report summary to: {out_json}")

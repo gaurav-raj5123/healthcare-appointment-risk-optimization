@@ -5,7 +5,6 @@ volume trends, and demographic/temporal risk distributions.
 """
 
 import streamlit as st
-import pandas as pd
 from app.data_loader import load_cleaned_data
 from app.components import render_kpi_card, render_callout
 from app.analytics import (
@@ -25,7 +24,8 @@ def render_overview_page():
         "<b>Dataset & Cohort Baseline:</b> Evaluated on <b>110,521 cleaned outpatient appointments</b> "
         "(62,298 unique patients) from public SUS clinics in Vitória, Brazil (April 29 – June 8, 2016). "
         "Original raw cohort contained 110,527 records; 6 anomaly records (1 negative age, 5 inverted booking dates) "
-        "were removed during Step 1 auditing. Macro no-show rate is calculated directly as <b>20.19%</b> (22,314 missed appointments).",
+        "were removed during Step 1 auditing. Macro no-show rate is calculated directly as <b>20.19%</b> (22,314 missed appointments). "
+        "Sunday genuinely has <b>0 scheduled appointments</b> because public outpatient clinics are closed on Sundays.",
         box_type="notice"
     )
 
@@ -64,9 +64,12 @@ def render_overview_page():
     elif isinstance(date_range, (list, tuple)) and len(date_range) == 1:
         df = df[df['appointment_day'].dt.date == date_range[0]]
 
-    if len(gender_filter) == 1:
-        req_gender = 'F' if gender_filter[0] == 'Female' else 'M'
-        df = df[df['gender'].astype(str).str.upper() == req_gender]
+    allowed_genders = []
+    if "Female" in gender_filter:
+        allowed_genders.append("F")
+    if "Male" in gender_filter:
+        allowed_genders.append("M")
+    df = df[df['gender'].astype(str).str.upper().isin(allowed_genders)]
     
     df = df[(df['age'] >= age_range[0]) & (df['age'] <= age_range[1])]
 
@@ -96,15 +99,14 @@ def render_overview_page():
     # Modeled high-risk estimate (using empirical 0.15 threshold expectation)
     # At 0.15 threshold, model flags ~64.6% of appointments for proactive outreach
     est_flagged = int(total_appts * 0.6463)
-    est_caught = int(actual_noshows * 0.9362)
 
     kpi1, kpi2, kpi3, kpi4 = st.columns(4)
     with kpi1:
         render_kpi_card("Total Appointments", f"{total_appts:,}", f"{unique_patients:,} unique patients")
     with kpi2:
-        render_kpi_card("Overall No-Show Rate", f"{noshow_rate:.1f}%", f"{actual_noshows:,} missed appointments")
+        render_kpi_card("Overall No-Show Rate", f"{noshow_rate:.2f}%", f"{actual_noshows:,} missed appointments")
     with kpi3:
-        render_kpi_card("Attendance Rate", f"{attend_rate:.1f}%", f"{total_appts - actual_noshows:,} attended visits")
+        render_kpi_card("Attendance Rate", f"{attend_rate:.2f}%", f"{total_appts - actual_noshows:,} attended visits")
     with kpi4:
         render_kpi_card("Estimated Flagged Workload", f"{est_flagged:,}", "At candidate 0.15 decision threshold")
 

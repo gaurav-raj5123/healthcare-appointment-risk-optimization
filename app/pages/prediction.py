@@ -4,6 +4,7 @@ Supports Individual Custom Prediction (Mode A) and Bulk CSV Prediction (Mode B)
 with local probability-space SHAP explanations and global risk driver analysis.
 """
 
+import html
 from datetime import date, timedelta
 import pandas as pd
 import numpy as np
@@ -15,13 +16,12 @@ from app.config import (
     TEMPLATE_PATH,
     SHAP_BASELINE_PROBABILITY
 )
-from app.model_service import predict_single, predict_batch, get_risk_tier
+from app.model_service import load_champion_model, predict_single, predict_batch
 from app.feature_builder import derive_individual_features, validate_and_prepare_batch_csv
 from app.shap_service import (
     explain_single_prediction_probability,
     create_local_waterfall_chart,
-    create_global_importance_chart,
-    initialize_shap_explainers
+    create_global_importance_chart
 )
 from app.data_loader import load_global_shap_importance
 from app.components import render_kpi_card, render_callout, render_risk_badge
@@ -45,59 +45,72 @@ def render_prediction_page():
     if pred_mode == "Individual Appointment (Custom Inputs)":
         st.markdown("#### Mode A: Individual Patient Appointment Assessment")
 
-        with st.form("individual_prediction_form"):
-            col_p1, col_p2, col_p3 = st.columns(3)
+        col_p1, col_p2, col_p3 = st.columns(3)
 
-            # Column 1: Patient Profile
-            with col_p1:
-                st.markdown("##### 1. Patient Clinical Profile")
-                age = st.number_input("Patient Age (Years)", min_value=0, max_value=120, value=42, step=1)
-                gender = st.selectbox("Gender", options=["Female", "Male"])
-                scholarship = st.checkbox("Bolsa Família Welfare Enrolled", value=False)
-                hypertension = st.checkbox("Hypertension Diagnosed", value=False)
-                diabetes = st.checkbox("Diabetes Diagnosed", value=False)
-                alcoholism = st.checkbox("Documented Alcoholism", value=False)
-                handicap_level = st.selectbox("Physical Disability Count", options=[0, 1, 2, 3, 4], index=0)
+        # Column 1: Patient Profile
+        with col_p1:
+            st.markdown("##### 1. Patient Clinical Profile")
+            age = st.number_input("Patient Age (Years)", min_value=0, max_value=115, value=42, step=1, key="ind_age")
+            gender = st.selectbox("Gender", options=["Female", "Male"], key="ind_gender")
+            scholarship = st.checkbox("Bolsa Família Welfare Enrolled", value=False, key="ind_scholarship")
+            hypertension = st.checkbox("Hypertension Diagnosed", value=False, key="ind_hypertension")
+            diabetes = st.checkbox("Diabetes Diagnosed", value=False, key="ind_diabetes")
+            alcoholism = st.checkbox("Documented Alcoholism", value=False, key="ind_alcoholism")
+            handicap_level = st.selectbox("Physical Disability Count", options=[0, 1, 2, 3, 4], index=0, key="ind_handicap")
 
-            # Column 2: Appointment Scheduling Details
-            with col_p2:
-                st.markdown("##### 2. Appointment Scheduling")
-                today = date.today()
-                scheduled_date = st.date_input("Scheduling Date (Day 0)", value=today)
-                default_appt_date = today + timedelta(days=14)
-                appointment_date = st.date_input("Scheduled Visit Date", value=default_appt_date)
-                
-                # Dynamic preview of derived temporal values
-                derived_lead = max(0, (appointment_date - scheduled_date).days)
-                st.caption(f"Derived Lead Days: **{derived_lead} calendar days**")
-                st.caption(f"Same-Day Walk-In: **{'Yes' if derived_lead == 0 else 'No'}**")
-                st.caption(f"Appointment Day: **{appointment_date.strftime('%A')}**")
+        # Column 2: Appointment Scheduling Details
+        with col_p2:
+            st.markdown("##### 2. Appointment Scheduling")
+            today = date.today()
+            scheduled_date = st.date_input("Scheduling Date (Day 0)", value=today, key="ind_sched_date")
+            default_appt_date = today + timedelta(days=14)
+            appointment_date = st.date_input("Scheduled Visit Date", value=default_appt_date, key="ind_appt_date")
 
-            # Column 3: Patient Historical Fidelity
-            with col_p3:
-                st.markdown("##### 3. Prior Attendance History")
-                is_first_patient = st.checkbox("First-Time Patient (Zero Past History)", value=False)
-                
-                if not is_first_patient:
-                    prior_appts = st.number_input("Total Prior Appointments", min_value=1, max_value=100, value=3, step=1)
-                    prior_noshows = st.number_input("Prior Missed Visits", min_value=0, max_value=prior_appts, value=1, step=1)
-                    days_since_last = st.number_input("Days Since Preceding Visit", min_value=1, max_value=730, value=30, step=1)
-                    derived_rate = (prior_noshows / prior_appts * 100.0) if prior_appts > 0 else 0.0
-                    st.caption(f"Derived Prior No-Show Rate: **{derived_rate:.1f}%**")
-                else:
-                    prior_appts = 0
-                    prior_noshows = 0
-                    days_since_last = -1
-                    st.caption("First-time visit conventions: prior_appts=0, days_gap=-1")
+            # Live preview of derived temporal values
+            raw_lead = (appointment_date - scheduled_date).days
+            if raw_lead < 0:
+                st.warning(f"Visit date precedes scheduling date by {abs(raw_lead)} day(s).")
+            else:
+                st.caption(f"Derived Lead Days: **{raw_lead} calendar days**")
+                st.caption(f"Same-Day Walk-In: **{'Yes' if raw_lead == 0 else 'No'}**")
+            st.caption(f"Appointment Day: **{appointment_date.strftime('%A')}**")
 
-            st.markdown("##### 4. Decision Policy Configuration")
-            threshold = st.slider(
-                "Operational Decision Threshold (Prob >= Threshold → Flag for Outreach)",
-                min_value=0.05, max_value=0.50, value=DEFAULT_THRESHOLD, step=0.01,
-                help="Default 0.15 is the lowest-cost threshold under illustrative hospital cost assumptions."
-            )
+        # Column 3: Patient Historical Fidelity (reactive outside st.form)
+        with col_p3:
+            st.markdown("##### 3. Prior Attendance History")
+            is_first_patient = st.checkbox("First-Time Patient (Zero Past History)", value=False, key="ind_is_first_patient")
 
-            submit_btn = st.form_submit_button("Calculate Prediction & Explain Risk Drivers", type="primary")
+            if not is_first_patient:
+                prior_appts = st.number_input(
+                    "Total Prior Appointments", min_value=1, max_value=100, value=3, step=1, key="ind_prior_appts"
+                )
+                if "ind_prior_noshows" not in st.session_state:
+                    st.session_state["ind_prior_noshows"] = min(1, prior_appts)
+                elif st.session_state["ind_prior_noshows"] > prior_appts:
+                    st.session_state["ind_prior_noshows"] = prior_appts
+                prior_noshows = st.number_input(
+                    "Prior Missed Visits", min_value=0, max_value=prior_appts, step=1, key="ind_prior_noshows"
+                )
+                days_since_last = st.number_input(
+                    "Days Since Preceding Visit", min_value=0, max_value=730, value=30, step=1, key="ind_days_since_last"
+                )
+                derived_rate = (prior_noshows / prior_appts * 100.0) if prior_appts > 0 else 0.0
+                st.caption(f"Derived Prior No-Show Rate: **{derived_rate:.1f}%**")
+            else:
+                prior_appts = 0
+                prior_noshows = 0
+                days_since_last = -1
+                st.caption("First-time visit conventions: prior_appts=0, days_gap=-1")
+
+        st.markdown("##### 4. Decision Policy Configuration")
+        threshold = st.slider(
+            "Operational Decision Threshold (Prob >= Threshold → Flag for Outreach)",
+            min_value=0.05, max_value=0.50, value=DEFAULT_THRESHOLD, step=0.01,
+            key="ind_threshold",
+            help="Default 0.15 is the lowest-cost threshold under illustrative hospital cost assumptions."
+        )
+
+        submit_btn = st.button("Calculate Prediction & Explain Risk Drivers", type="primary", key="ind_submit_btn")
 
         if submit_btn:
             try:
@@ -150,10 +163,11 @@ def render_prediction_page():
 
                 # Recommendation box
                 action_type = "warning" if pred_result["flagged"] else "notice"
+                safe_risk_action = html.escape(str(pred_result['risk_action']))
                 st.markdown(
                     f"""
                     <div class="{action_type}-box">
-                        <b>Clinical Operations Recommendation:</b> {pred_result['risk_action']}<br>
+                        <b>Clinical Operations Recommendation:</b> {safe_risk_action}<br>
                         <small><i>Note: Model outputs represent risk stratification for allocating supportive resources, not deterministic certainty. Never use predictions to restrict or deprioritize clinical access.</i></small>
                     </div>
                     """,
@@ -202,7 +216,9 @@ def render_prediction_page():
                         """
                     )
                     pipe = load_champion_model()
-                    raw_margin = float(pipe.named_steps['clf'].predict(pipe.named_steps['prep'].transform(pd.DataFrame([features_dict])[APPROVED_FEATURES]), output_margin=True))
+                    X_single_trans = pipe.named_steps['prep'].transform(pd.DataFrame([features_dict])[APPROVED_FEATURES])
+                    raw_margin_arr = pipe.named_steps['clf'].predict(X_single_trans, output_margin=True)
+                    raw_margin = float(np.asarray(raw_margin_arr).ravel()[0])
                     st.write(f"- Raw Output Margin $z$: **{raw_margin:.4f}**")
                     st.write(rf"- Sigmoid Probability $\sigma(z)$: **{1.0 / (1.0 + np.exp(-raw_margin)):.4f}** (Matches predicted: {prob_ns:.4f})")
 
@@ -242,6 +258,9 @@ def render_prediction_page():
 
                 valid_df, invalid_df, warnings = validate_and_prepare_batch_csv(df_upload)
 
+                for warn_msg in warnings:
+                    st.info(warn_msg)
+
                 if not invalid_df.empty:
                     st.warning(f"**{len(invalid_df)} records were rejected** due to data validation errors.")
                     with st.expander("Inspect Rejected Records"):
@@ -253,6 +272,7 @@ def render_prediction_page():
 
                 with st.spinner(f"Scoring {len(valid_df):,} valid appointments..."):
                     scored_df = predict_batch(valid_df, threshold=bulk_threshold)
+                    scored_df = scored_df.sort_values('predicted_noshow_prob', ascending=False).reset_index(drop=True)
 
                 st.success(f"Successfully scored **{len(scored_df):,} appointments**!")
 
@@ -281,7 +301,10 @@ def render_prediction_page():
                 filtered_scored = scored_df[scored_df['risk_tier'].isin(selected_tiers)]
 
                 display_cols = [c for c in ['appointment_id', 'patient_id', 'lead_days', 'age', 'predicted_noshow_prob', 'risk_tier', 'flagged_for_intervention', 'recommended_action'] if c in filtered_scored.columns]
-                st.dataframe(filtered_scored[display_cols].sort_values('predicted_noshow_prob', ascending=False), use_container_width=True)
+                if filtered_scored.empty:
+                    st.info("No scored appointments match the selected risk tier filter.")
+                else:
+                    st.dataframe(filtered_scored[display_cols], use_container_width=True)
 
                 # Download Results Button
                 csv_results = scored_df.to_csv(index=False).encode('utf-8')
@@ -295,10 +318,28 @@ def render_prediction_page():
                 # On-Demand Local SHAP for single row in batch
                 st.markdown("---")
                 st.markdown("##### Inspect Individual Row Explanation from Batch")
-                row_idx = st.number_input("Select Row Index to Explain", min_value=0, max_value=len(scored_df)-1, value=0, step=1)
+                explain_pool = filtered_scored if not filtered_scored.empty else scored_df
+                row_options = list(explain_pool.index)
+
+                def _format_batch_row_option(idx: int) -> str:
+                    row = scored_df.loc[idx]
+                    appt_val = row.get('appointment_id')
+                    if pd.notna(appt_val):
+                        appt_lbl = int(appt_val) if isinstance(appt_val, (int, float, np.number)) and float(appt_val).is_integer() else appt_val
+                        appt_part = f"Appt {appt_lbl} | "
+                    else:
+                        appt_part = ""
+                    return f"Row {idx} — {appt_part}Risk: {row['predicted_noshow_prob']:.1%} ({row['risk_tier']})"
+
+                row_idx = st.selectbox(
+                    "Select Row to Explain",
+                    options=row_options,
+                    format_func=_format_batch_row_option,
+                    key="batch_explain_row_idx"
+                )
                 if st.button("Generate SHAP Explanation for Selected Row"):
-                    selected_row_features = scored_df.iloc[row_idx][APPROVED_FEATURES].to_dict()
-                    sel_prob = float(scored_df.iloc[row_idx]['predicted_noshow_prob'])
+                    selected_row_features = scored_df.loc[row_idx, APPROVED_FEATURES].to_dict()
+                    sel_prob = float(scored_df.loc[row_idx, 'predicted_noshow_prob'])
                     with st.spinner("Computing explanation for selected record..."):
                         row_shap = explain_single_prediction_probability(selected_row_features, predicted_prob=sel_prob)
                     st.markdown(f"**Row {row_idx} Clinical Narrative:** {row_shap['narrative']}")

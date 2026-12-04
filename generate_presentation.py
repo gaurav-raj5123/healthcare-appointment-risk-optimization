@@ -84,15 +84,15 @@ def _load_data():
                 'net_savings': float(r['net_savings']),
             }
 
-    # SHAP feature importance
-    shap_path = PROJECT_ROOT / 'data' / 'processed' / 'shap_probability_feature_importance.csv'
+    # SHAP grouped feature importance
+    shap_path = PROJECT_ROOT / 'data' / 'processed' / 'shap_probability_grouped_feature_importance.csv'
     if shap_path.exists():
         with open(shap_path, newline='', encoding='utf-8-sig') as f:
             rows = list(csv.DictReader(f))
         data['shap_top'] = []
         for r in sorted(rows, key=lambda x: float(x['mean_abs_shap_pct']), reverse=True)[:6]:
             data['shap_top'].append({
-                'name': r['clean_name'],
+                'name': r['original_feature'],
                 'pct': float(r['mean_abs_shap_pct']),
             })
 
@@ -437,7 +437,7 @@ def slide_title():
                   "$98,920", "Modeled Net Savings", WARNING, Pt(42))
 
     # Author line
-    _add_subtitle(s, "Gaurav Raj  ·  Python  ·  XGBoost  ·  SHAP  ·  Streamlit  ·  2024",
+    _add_subtitle(s, "Gaurav Raj  ·  Python  ·  XGBoost  ·  SHAP  ·  Streamlit  ·  2026",
                   top=Inches(6.2), color=MUTED)
 
     _add_footer(s, 1)
@@ -634,9 +634,6 @@ def slide_architecture():
 
     for i, (title, features, color) in enumerate(domains):
         x = domain_start + i * (domain_w + domain_gap)
-        card = slide.shapes.add_shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE, x, domain_y, domain_w, domain_h
-        ) if False else None  # We'll use the helper
 
         # Card background
         card = s.shapes.add_shape(

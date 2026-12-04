@@ -32,6 +32,7 @@ BORDER_COLOR = "#e2e8f0"
 
 plt.rcParams['font.sans-serif'] = 'Segoe UI, Arial, sans-serif'
 plt.rcParams['font.family'] = 'sans-serif'
+plt.rcParams['text.parse_math'] = False
 
 
 def draw_header(ax, title, active_tab=""):
@@ -328,7 +329,7 @@ def generate_prediction_screenshot():
         ("Diabetes:", "No"),
         ("Alcoholism:", "No"),
         ("Disability Tier:", "0 (None)"),
-        ("SMS Notification Received:", "No (0)"),
+        ("Same-Day Walk-In:", "No (24d Lead)"),
         ("Prior Appointments Recorded:", "3 Appointments"),
         ("Prior No-Shows Recorded:", "1 Missed"),
         ("Historical No-Show Rate:", "33.3%"),
@@ -366,15 +367,15 @@ def generate_prediction_screenshot():
               "Exact additive attribution: Base Prob E[f(X)] = 18.65% + Sum(SHAP) = 38.40%")
     
     sub_ax_water = fig.add_axes([0.37, 0.28, 0.57, 0.24], facecolor=CARD_BG)
-    water_steps = ['E[f(X)] Base', '+Lead Days (24)', '+Prior Rate (33%)', '+SMS Not Sent', '-Age (54y)', '-Hypertension', 'f(x) Output']
-    bottoms = [0.0, 18.65, 31.05, 36.85, 39.05, 39.05-1.2, 0.0]
-    heights = [18.65, 12.4, 5.8, 2.2, -1.2, -0.6, 38.4]
+    water_steps = ['E[f(X)] Base', '+Lead Days (24)', '+Prior Rate (33%)', '+Prior Appts (3)', '-Age (54y)', '-Hypertension', 'f(x) Output']
+    bottoms = [0.0, 18.65, 31.90, 37.70, 40.20, 39.00, 0.0]
+    heights = [18.65, 13.25, 5.80, 2.50, -1.20, -0.60, 38.40]
     
     water_colors = [SECONDARY, ACCENT_RED, ACCENT_RED, ACCENT_RED, ACCENT_GREEN, ACCENT_GREEN, ACCENT_RED]
     bars_w = sub_ax_water.bar(water_steps, heights, bottom=bottoms, color=water_colors, width=0.5, zorder=3)
     
     for i, (b, h) in enumerate(zip(bottoms, heights)):
-        val_str = f"{h:+.1f}%" if i not in [0, 6] else f"{h:.1f}%"
+        val_str = f"{h:+.2f}%" if i not in [0, 6] else f"{h:.2f}%"
         y_pos = b + h + (0.8 if h >= 0 else -2.2)
         sub_ax_water.text(i, y_pos, val_str, ha='center', fontsize=7.5, fontweight='bold', color=TEXT_MAIN)
         
@@ -388,13 +389,13 @@ def generate_prediction_screenshot():
     # Right Column Bottom: Global Feature Drivers
     draw_card(ax, 0.34, 0.04, 0.63, 0.19, "Global Feature Importance (Validation Set Mean |SHAP| in Probability Space)")
     sub_ax_glob = fig.add_axes([0.37, 0.06, 0.57, 0.12], facecolor=CARD_BG)
-    top_feats = ['Lead Days', 'Prior No-Show Rate', 'Age', 'Prior Appointments', 'Appointment Interval', 'SMS Received']
-    mean_prob_shap = [6.82, 4.15, 2.94, 1.83, 1.42, 1.15]
+    top_feats = ['Lead Days', 'Patient Age', 'Same-Day Booking', 'Prior No-Show Rate', 'Prior Appointments', 'Days Since Last Visit']
+    mean_prob_shap = [10.79, 3.28, 1.77, 0.76, 0.70, 0.62]
     bars_g = sub_ax_glob.barh(top_feats[::-1], mean_prob_shap[::-1], color=PRIMARY, alpha=0.85, height=0.55, zorder=3)
     for b in bars_g:
         w = b.get_width()
-        sub_ax_glob.text(w + 0.15, b.get_y() + b.get_height()/2., f"+/-{w:.2f}% prob", va='center', fontsize=7.5, fontweight='bold', color=TEXT_MAIN)
-    sub_ax_glob.set_xlim(0, 8.5)
+        sub_ax_glob.text(w + 0.18, b.get_y() + b.get_height()/2., f"+/-{w:.2f}% pts", va='center', fontsize=7.5, fontweight='bold', color=TEXT_MAIN)
+    sub_ax_glob.set_xlim(0, 12.8)
     sub_ax_glob.set_xlabel("Mean Absolute Impact on Probability (% points)", fontsize=7.5, color=TEXT_MUTED)
     sub_ax_glob.grid(axis='x', linestyle='--', alpha=0.3, zorder=0)
     sub_ax_glob.spines['top'].set_visible(False)

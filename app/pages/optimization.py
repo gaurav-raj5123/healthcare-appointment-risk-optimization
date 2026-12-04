@@ -5,9 +5,7 @@ capacity-constrained patient prioritization, and financial sensitivity analysis.
 """
 
 import streamlit as st
-import numpy as np
 import pandas as pd
-import plotly.figure_factory as ff
 import plotly.graph_objects as go
 
 from app.config import (
@@ -15,8 +13,7 @@ from app.config import (
     DEFAULT_COST_INTERVENTION,
     DEFAULT_COST_UNFILLED,
     DEFAULT_OUTREACH_EFFECTIVENESS,
-    DEFAULT_CAPACITY,
-    COLORS
+    DEFAULT_CAPACITY
 )
 from app.data_loader import (
     load_validation_features,
@@ -39,6 +36,22 @@ def render_optimization_page():
         "and prioritize patient outreach under finite staff capacity constraints."
     )
 
+    # Initialize session_state defaults before rendering keyed widgets
+    default_assumptions = {
+        "cost_intervene": float(DEFAULT_COST_INTERVENTION),
+        "cost_unfilled": float(DEFAULT_COST_UNFILLED),
+        "outreach_eff": int(DEFAULT_OUTREACH_EFFECTIVENESS * 100),
+        "sel_threshold": float(DEFAULT_THRESHOLD),
+        "daily_cap": int(DEFAULT_CAPACITY),
+    }
+    for k, v in default_assumptions.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+    def _restore_default_assumptions():
+        for k, v in default_assumptions.items():
+            st.session_state[k] = v
+
     # -------------------------------------------------------------
     # User-Configurable Financial Assumptions Control Bar
     # -------------------------------------------------------------
@@ -50,24 +63,24 @@ def render_optimization_page():
             c_intervene = st.number_input(
                 "Intervention Cost ($)",
                 min_value=1.0, max_value=100.0,
-                value=st.session_state.get('cost_intervene', DEFAULT_COST_INTERVENTION),
                 step=1.0,
+                key="cost_intervene",
                 help="Cost of phone call, navigation assistance, or reminder outreach."
             )
         with fc2:
             c_unfilled = st.number_input(
                 "Unfilled Slot Loss ($)",
                 min_value=25.0, max_value=1000.0,
-                value=st.session_state.get('cost_unfilled', DEFAULT_COST_UNFILLED),
                 step=25.0,
+                key="cost_unfilled",
                 help="Direct economic loss of an unused clinical provider slot."
             )
         with fc3:
             eff_pct = st.slider(
                 "Outreach Efficacy (r)",
                 min_value=10, max_value=60,
-                value=int(st.session_state.get('outreach_eff', DEFAULT_OUTREACH_EFFECTIVENESS * 100)),
                 step=5,
+                key="outreach_eff",
                 help="Assumed percentage of contacted no-shows persuaded to attend."
             )
             effectiveness = eff_pct / 100.0
@@ -75,26 +88,24 @@ def render_optimization_page():
             threshold = st.slider(
                 "Decision Threshold",
                 min_value=0.04, max_value=0.50,
-                value=float(st.session_state.get('sel_threshold', DEFAULT_THRESHOLD)),
                 step=0.01,
+                key="sel_threshold",
                 help="Threshold above which appointments are flagged for outreach."
             )
         with fc5:
             capacity = st.number_input(
                 "Outreach Capacity (Visits)",
-                min_value=50, max_value=15000,
-                value=int(st.session_state.get('daily_cap', DEFAULT_CAPACITY)),
+                min_value=0, max_value=15000,
                 step=50,
+                key="daily_cap",
                 help="Maximum number of patient calls or interventions staff can perform."
             )
 
-        if st.button("Restore Default Benchmark Assumptions"):
-            st.session_state['cost_intervene'] = DEFAULT_COST_INTERVENTION
-            st.session_state['cost_unfilled'] = DEFAULT_COST_UNFILLED
-            st.session_state['outreach_eff'] = int(DEFAULT_OUTREACH_EFFECTIVENESS * 100)
-            st.session_state['sel_threshold'] = DEFAULT_THRESHOLD
-            st.session_state['daily_cap'] = DEFAULT_CAPACITY
-            st.rerun()
+        st.button(
+            "Restore Default Benchmark Assumptions",
+            on_click=_restore_default_assumptions,
+            key="restore_defaults_btn"
+        )
 
     opt_tab1, opt_tab2, opt_tab3 = st.tabs([
         "Threshold Cost Modeling (Historical Validation)",
@@ -131,9 +142,35 @@ def render_optimization_page():
                 effectiveness=effectiveness
             )
 
+            df_curve, fig_curve, lowest_thresh = generate_threshold_cost_curve(
+                y_true=y_true,
+                y_prob=y_prob,
+                selected_threshold=threshold,
+                c_intervene=c_intervene,
+                c_unfilled=c_unfilled,
+                effectiveness=effectiveness
+            )
+
+            is_default_scenario = (
+                abs(threshold - DEFAULT_THRESHOLD) < 1e-9
+                and abs(c_intervene - DEFAULT_COST_INTERVENTION) < 1e-9
+                and abs(c_unfilled - DEFAULT_COST_UNFILLED) < 1e-9
+                and eff_pct == int(DEFAULT_OUTREACH_EFFECTIVENESS * 100)
+            )
+            if is_default_scenario:
+                threshold_summary = (
+                    "Selected threshold: <b>0.15</b> — the lowest-cost candidate among evaluated thresholds "
+                    "under the specified financial assumptions"
+                )
+            else:
+                threshold_summary = (
+                    f"Selected threshold: <b>{threshold:.2f}</b> "
+                    f"(lowest-cost candidate among evaluated thresholds under current assumptions: <b>{lowest_thresh:.2f}</b>)"
+                )
+
             render_callout(
-                f"<b>Threshold Policy Benchmark:</b> Selected threshold: <b>0.15</b> — the lowest-cost candidate among evaluated thresholds "
-                f"under the specified financial assumptions (Intervention: ${c_intervene:.0f}, Slot Loss: ${c_unfilled:.0f}, Outreach Efficacy: {eff_pct}%). "
+                f"<b>Threshold Policy Benchmark:</b> {threshold_summary} "
+                f"(Intervention: ${c_intervene:.0f}, Slot Loss: ${c_unfilled:.0f}, Outreach Efficacy: {eff_pct}%). "
                 f"Estimated net savings of <b>${res['net_savings']:,.0f}</b> represent a modeled validation scenario on 20,539 historical visits, not measured hospital savings.",
                 box_type="notice"
             )
@@ -154,31 +191,28 @@ def render_optimization_page():
             # Threshold Cost Curve
             col_curve, col_cm = st.columns([3, 2])
             with col_curve:
-                df_curve, fig_curve, lowest_thresh = generate_threshold_cost_curve(
-                    y_true=y_true,
-                    y_prob=y_prob,
-                    selected_threshold=threshold,
-                    c_intervene=c_intervene,
-                    c_unfilled=c_unfilled,
-                    effectiveness=effectiveness
-                )
                 st.plotly_chart(fig_curve, use_container_width=True)
 
             with col_cm:
                 st.markdown("##### Confusion Matrix at Threshold " + f"{threshold:.2f}")
                 cm_z = [[res['tn'], res['fp']], [res['fn'], res['tp']]]
                 cm_text = [[f"TN: {res['tn']:,}", f"FP: {res['fp']:,}"], [f"FN: {res['fn']:,}", f"TP: {res['tp']:,}"]]
-                
-                fig_cm = ff.create_annotated_heatmap(
+
+                fig_cm = go.Figure(data=go.Heatmap(
                     z=cm_z,
                     x=['Predicted Attend', 'Predicted No-Show'],
                     y=['Actual Attend', 'Actual No-Show'],
-                    annotation_text=cm_text,
-                    colorscale=[[0, '#e0f2fe'], [1, '#0284c7']]
-                )
+                    text=cm_text,
+                    texttemplate="%{text}",
+                    textfont=dict(size=13, color="#0f172a"),
+                    colorscale=[[0, '#f0f9ff'], [1, '#38bdf8']],
+                    showscale=False,
+                    hoverinfo="text"
+                ))
                 fig_cm.update_layout(
                     margin=dict(l=80, r=20, t=40, b=40),
                     height=320,
+                    yaxis=dict(autorange="reversed"),
                     plot_bgcolor="#ffffff",
                     paper_bgcolor="#ffffff"
                 )
@@ -261,15 +295,18 @@ def render_optimization_page():
             )
 
         st.markdown("##### Prioritized Patient Outreach Queue (Top 100)")
-        disp_cols = [c for c in ['priority_rank', 'within_capacity', 'predicted_noshow_prob', 'lead_days', 'age', 'gender', 'prior_noshow_rate', 'prior_appointments'] if c in prioritized_df.columns]
+        disp_cols = [c for c in ['priority_rank', 'within_capacity', 'flagged_for_intervention', 'predicted_noshow_prob', 'lead_days', 'age', 'gender', 'prior_noshow_rate', 'prior_appointments'] if c in prioritized_df.columns]
         
         display_prioritized = prioritized_df[disp_cols].head(100).copy()
         display_prioritized['predicted_noshow_prob'] = display_prioritized['predicted_noshow_prob'].map("{:.1%}".format)
         st.dataframe(display_prioritized, use_container_width=True, hide_index=True)
 
-        csv_priority = prioritized_df.head(capacity).to_csv(index=False).encode('utf-8')
+        export_queue_df = prioritized_df[
+            prioritized_df['flagged_for_intervention'] & prioritized_df['within_capacity']
+        ]
+        csv_priority = export_queue_df.to_csv(index=False).encode('utf-8')
         st.download_button(
-            label=f"Download Priority Outreach Queue (Top {min(capacity, len(prioritized_df)):,} CSV)",
+            label=f"Download Priority Outreach Queue ({len(export_queue_df):,} Flagged Visits CSV)",
             data=csv_priority,
             file_name="carepredict_prioritized_outreach_list.csv",
             mime="text/csv"

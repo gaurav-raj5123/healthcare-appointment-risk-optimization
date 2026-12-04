@@ -1,6 +1,10 @@
+import os
 import pandas as pd
 
-df = pd.read_csv('cleaned_patient_data.csv')
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+CLEAN_PATH = os.path.join(PROJECT_ROOT, 'data', 'processed', 'cleaned_patient_data.csv')
+
+df = pd.read_csv(CLEAN_PATH)
 df['appointment_day'] = pd.to_datetime(df['appointment_day'])
 df['scheduled_day'] = pd.to_datetime(df['scheduled_day'])
 

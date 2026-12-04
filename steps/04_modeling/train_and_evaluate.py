@@ -261,6 +261,7 @@ def run_benchmarks():
     y_prob_xgb_unw_val = pipe_xgb_unweighted.predict_proba(X_val)[:, 1]
     res_xgb_unw = evaluate_model(y_val, y_prob_xgb_unw_val, model_name="XGBoost (Unweighted)")
     val_results.append(res_xgb_unw)
+    saved_pipelines['xgboost_unweighted'] = pipe_xgb_unweighted
     print(f"  -> PR-AUC: {res_xgb_unw['pr_auc']:.4f} | ROC-AUC: {res_xgb_unw['roc_auc']:.4f} | Brier: {res_xgb_unw['brier_score']:.4f} | ECE: {res_xgb_unw['ece']:.4f}")
     print("     (Notice: Unweighted XGBoost achieves much lower Brier Score and ECE because probabilities reflect true base rate!)")
 

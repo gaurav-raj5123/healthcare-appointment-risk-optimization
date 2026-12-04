@@ -13,8 +13,6 @@ import shap
 
 from app.config import (
     APPROVED_FEATURES,
-    SHAP_BASELINE_PROBABILITY,
-    SHAP_GROUPED_PATH,
     COLORS
 )
 from app.model_service import load_champion_model
@@ -36,8 +34,11 @@ def initialize_shap_explainers():
     clf.enable_categorical = False
 
     train_df = load_train_features()
+    if train_df.empty:
+        raise ValueError("Training dataset is empty; cannot initialize SHAP background.")
     rng = np.random.default_rng(42)
-    bg_indices = rng.choice(len(train_df), size=200, replace=False)
+    bg_size = min(200, len(train_df))
+    bg_indices = rng.choice(len(train_df), size=bg_size, replace=False)
     bg_indices.sort()
     df_bg = train_df.iloc[bg_indices][APPROVED_FEATURES]
 
@@ -61,20 +62,29 @@ def initialize_shap_explainers():
         feature_perturbation='interventional'
     )
 
-    # Establish exact transformed-to-original column mapping
+    # Establish exact transformed-to-original column mapping using drop_idx_
     feature_names_out = list(prep.get_feature_names_out())
     col_to_orig = {}
     for trans_name, trans_obj, input_cols in prep.transformers_:
         if trans_name == 'remainder' and trans_obj == 'drop':
             continue
         if trans_name == 'cat':
-            for col_name, cat_list in zip(input_cols, trans_obj.categories_):
-                kept_cats = cat_list[1:] if trans_obj.drop == 'first' else cat_list
-                for cat_val in kept_cats:
-                    col_to_orig[f'cat__{col_name}_{cat_val}'] = col_name
+            drop_idx = getattr(trans_obj, 'drop_idx_', None)
+            for col_idx, (col_name, cat_list) in enumerate(zip(input_cols, trans_obj.categories_)):
+                dropped = drop_idx[col_idx] if (drop_idx is not None and col_idx < len(drop_idx)) else None
+                for cat_idx, cat_val in enumerate(cat_list):
+                    if dropped is not None and cat_idx == dropped:
+                        continue
+                    col_to_orig[f'{trans_name}__{col_name}_{cat_val}'] = col_name
         elif trans_name in ('num', 'bin'):
             for col_name in input_cols:
                 col_to_orig[f'{trans_name}__{col_name}'] = col_name
+
+    assert set(col_to_orig.keys()) == set(feature_names_out), (
+        f"SHAP transformed-to-original column mapping incomplete: "
+        f"missing={set(feature_names_out) - set(col_to_orig.keys())}, "
+        f"extra={set(col_to_orig.keys()) - set(feature_names_out)}"
+    )
 
     return {
         "explainer_prob": explainer_prob,
@@ -219,8 +229,18 @@ def create_local_waterfall_chart(explanation: dict) -> go.Figure:
         marker=dict(color=colors, line=dict(color='rgba(0,0,0,0.1)', width=1)),
         text=[f"{v:+.2f}% pts" for v in top_df['shap_pct']],
         textposition="outside",
+        cliponaxis=False,
         hoverinfo="y+x"
     ))
+
+    if not top_df.empty:
+        x_min = float(min(0.0, top_df['shap_pct'].min()))
+        x_max = float(max(0.0, top_df['shap_pct'].max()))
+    else:
+        x_min, x_max = -1.0, 1.0
+    span = max(x_max - x_min, 1.0)
+    pad_left = span * (0.28 if x_min < 0 else 0.05)
+    pad_right = span * (0.28 if x_max > 0 else 0.05)
 
     fig.update_layout(
         title=dict(
@@ -229,6 +249,7 @@ def create_local_waterfall_chart(explanation: dict) -> go.Figure:
         ),
         xaxis=dict(
             title="Percentage Point Shift from Population Baseline (% pts)",
+            range=[x_min - pad_left, x_max + pad_right],
             zeroline=True,
             zerolinecolor="#94a3b8",
             zerolinewidth=1.5,
@@ -240,7 +261,7 @@ def create_local_waterfall_chart(explanation: dict) -> go.Figure:
         ),
         plot_bgcolor="#ffffff",
         paper_bgcolor="#ffffff",
-        margin=dict(l=220, r=60, t=50, b=40),
+        margin=dict(l=220, r=70, t=50, b=40),
         height=380
     )
 
@@ -262,8 +283,11 @@ def create_global_importance_chart(df_global: pd.DataFrame) -> go.Figure:
         ),
         text=[f"{v:.2f}% pts" for v in df['mean_abs_shap_pct']],
         textposition="outside",
+        cliponaxis=False,
         hoverinfo="y+x"
     ))
+
+    max_imp = float(df['mean_abs_shap_pct'].max()) if not df.empty else 1.0
 
     fig.update_layout(
         title=dict(
@@ -272,12 +296,13 @@ def create_global_importance_chart(df_global: pd.DataFrame) -> go.Figure:
         ),
         xaxis=dict(
             title="Mean Absolute Impact on Predicted Probability (% points)",
+            range=[0, max(max_imp * 1.25, 0.5)],
             gridcolor="#f1f5f9"
         ),
         yaxis=dict(tickfont=dict(size=12)),
         plot_bgcolor="#ffffff",
         paper_bgcolor="#ffffff",
-        margin=dict(l=230, r=60, t=50, b=40),
+        margin=dict(l=230, r=70, t=50, b=40),
         height=420
     )
 

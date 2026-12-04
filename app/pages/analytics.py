@@ -5,13 +5,11 @@ Deep-dive demographic, temporal, and patient-history exploration with searchable
 
 import streamlit as st
 import pandas as pd
-import numpy as np
 import plotly.express as px
-import plotly.graph_objects as go
-from app.data_loader import load_cleaned_data
+from app.data_loader import load_cleaned_data, load_all_engineered_features
 from app.config import COLORS
 from app.components import render_callout
-from app.analytics import get_age_bracket, get_lead_time_bracket
+from app.analytics import get_age_bracket
 
 def render_analytics_page():
     st.markdown("### Historical Appointment Analytics")
@@ -167,17 +165,55 @@ def render_analytics_page():
         st.markdown("#### Historical Attendance Fidelity & Repeat Behavior")
 
         st.markdown(
-            "Patients with prior appointment records exhibit powerful behavioral momentum: "
-            "reliable attenders remain reliable, while repeat no-shows face escalating risk multipliers."
+            "Patients with prior point-in-time completed appointment records exhibit strong behavioral momentum: "
+            "established attenders stay more reliable, while repeat no-shows carry elevated risk."
         )
 
-        hist_records = [
-            {"Category": "First-Time Patients", "No-Show Rate": "21.4%", "Description": "Zero prior visits on record; moderately elevated risk baseline."},
-            {"Category": "Established Attenders (Prior No-Show Rate = 0%)", "No-Show Rate": "12.8%", "Description": "Frequent visitors with perfect past attendance; highly protective."},
-            {"Category": "Moderate Prior No-Shows (Rate 1% - 50%)", "No-Show Rate": "28.5%", "Description": "Patients with occasional schedule disruptions."},
-            {"Category": "Chronic Prior No-Shows (Rate > 50%)", "No-Show Rate": "56.2%", "Description": "Severe non-attendance history; primary candidates for active navigation."}
-        ]
-        st.dataframe(pd.DataFrame(hist_records), use_container_width=True, hide_index=True)
+        try:
+            df_eng = load_all_engineered_features()
+            cohorts = [
+                (
+                    "First-Time Patients",
+                    df_eng['is_first_appointment'] == 1,
+                    "Zero completed prior visits prior to scheduling; baseline cold-start risk."
+                ),
+                (
+                    "Established Attenders (Prior No-Show Rate = 0%)",
+                    (df_eng['is_first_appointment'] == 0) & (df_eng['prior_noshow_rate'] == 0.0),
+                    "Returning visitors with perfect past attendance; lowest risk group."
+                ),
+                (
+                    "Moderate Prior No-Shows (Rate 1% - 50%)",
+                    (df_eng['is_first_appointment'] == 0) & (df_eng['prior_noshow_rate'] > 0.0) & (df_eng['prior_noshow_rate'] <= 0.50),
+                    "Returning patients with occasional past schedule disruptions."
+                ),
+                (
+                    "Chronic Prior No-Shows (Rate > 50%)",
+                    (df_eng['is_first_appointment'] == 0) & (df_eng['prior_noshow_rate'] > 0.50),
+                    "Highest historical non-attendance rate; prime candidates for active navigation."
+                ),
+            ]
+            total_eng = len(df_eng)
+            hist_records = []
+            for label, mask, desc in cohorts:
+                sub = df_eng[mask]
+                n_sub = len(sub)
+                rate = (sub['no_show'].mean() * 100.0) if n_sub > 0 else 0.0
+                share = (n_sub / total_eng * 100.0) if total_eng > 0 else 0.0
+                hist_records.append({
+                    "Category": label,
+                    "Appointments (N)": f"{n_sub:,}",
+                    "Cohort Share": f"{share:.1f}%",
+                    "No-Show Rate": f"{rate:.2f}%",
+                    "Description": desc
+                })
+            st.dataframe(pd.DataFrame(hist_records), use_container_width=True, hide_index=True)
+            st.caption(
+                f"Computed dynamically across {total_eng:,} point-in-time engineered appointments "
+                "(strictly past-completed visits where appointment_day < scheduled_date)."
+            )
+        except FileNotFoundError as exc:
+            st.warning(f"Point-in-time patient history files are not available: {exc}")
 
     # -------------------------------------------------------------
     # TAB 4: Interactive Data Explorer
@@ -188,25 +224,27 @@ def render_analytics_page():
         search_term = st.text_input("Search by Neighborhood, Patient ID, or Appointment ID", "")
         
         display_cols = [
-            'appointment_id', 'patient_id', 'appointment_day', 'scheduled_day',
+            'appointment_id', 'patient_id', 'neighbourhood', 'appointment_day', 'scheduled_day',
             'lead_days', 'age', 'gender', 'scholarship', 'hypertension', 'diabetes', 'no_show'
         ]
         present_cols = [c for c in display_cols if c in df_full.columns]
         
         df_table = df_full[present_cols].copy()
         if search_term:
-            mask = df_table['appointment_id'].astype(str).str.contains(search_term, case=False) | \
-                   df_table['patient_id'].astype(str).str.contains(search_term, case=False)
+            mask = (
+                df_table['appointment_id'].astype(str).str.contains(search_term, case=False, regex=False, na=False)
+                | df_table['patient_id'].astype(str).str.contains(search_term, case=False, regex=False, na=False)
+            )
             if 'neighbourhood' in df_full.columns:
-                mask = mask | df_full['neighbourhood'].astype(str).str.contains(search_term, case=False)
+                mask = mask | df_full['neighbourhood'].astype(str).str.contains(search_term, case=False, regex=False, na=False)
             df_table = df_table[mask]
 
         st.markdown(f"Displaying **{min(len(df_table), 500):,}** of **{len(df_table):,}** matching appointments:")
         st.dataframe(df_table.head(500), use_container_width=True)
 
-        csv_data = df_table.head(2000).to_csv(index=False).encode('utf-8')
+        csv_data = df_table.to_csv(index=False).encode('utf-8')
         st.download_button(
-            label="Download Filtered Data (CSV)",
+            label=f"Download Filtered Data ({len(df_table):,} rows, CSV)",
             data=csv_data,
             file_name="filtered_appointment_data.csv",
             mime="text/csv"

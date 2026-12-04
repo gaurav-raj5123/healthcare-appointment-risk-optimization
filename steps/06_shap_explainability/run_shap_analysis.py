@@ -183,10 +183,13 @@ def run_interpretability_pipeline():
         if trans_name == 'remainder' and trans_obj == 'drop':
             continue
         if trans_name == 'cat':
-            for col_name, cat_list in zip(input_cols, trans_obj.categories_):
-                kept_cats = cat_list[1:] if trans_obj.drop == 'first' else cat_list
-                for cat_val in kept_cats:
-                    col_to_orig[f'cat__{col_name}_{cat_val}'] = col_name
+            drop_idx = getattr(trans_obj, 'drop_idx_', None)
+            for col_idx, (col_name, cat_list) in enumerate(zip(input_cols, trans_obj.categories_)):
+                dropped = drop_idx[col_idx] if (drop_idx is not None and col_idx < len(drop_idx)) else None
+                for cat_idx, cat_val in enumerate(cat_list):
+                    if dropped is not None and cat_idx == dropped:
+                        continue
+                    col_to_orig[f'{trans_name}__{col_name}_{cat_val}'] = col_name
         elif trans_name in ('num', 'bin'):
             for col_name in input_cols:
                 col_to_orig[f'{trans_name}__{col_name}'] = col_name
